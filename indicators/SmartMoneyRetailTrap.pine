@@ -1,0 +1,298 @@
+//@version=5
+indicator("Smart Money vs Retail Trap", shorttitle="SM vs Retail", overlay=false, max_labels_count=500, max_lines_count=500)
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Smart Money (Commercials) vs Retail Traders
+//
+// Green = Commercials / Smart Money net-position index (0–100)
+// Red   = Nonreportable / Retail net-position index (0–100)
+//
+// THE TRAP
+// When retail spikes into an extreme while smart money sits at the opposite
+// extreme, retail is often positioned on the wrong side of the market.
+// Confirm with price structure — this is positioning context, not a standalone
+// entry system. COT data is weekly (CFTC).
+// ═══════════════════════════════════════════════════════════════════════════
+
+import TradingView/LibraryCOT/2 as cot
+
+// ── Inputs ──────────────────────────────────────────────────────────────────
+grpData  = "Data Source"
+grpIndex = "COT Index"
+grpZones = "Extreme Zones"
+grpTrap  = "Trap Signals"
+grpStyle = "Style"
+grpSynth = "Synthetic Fallback (no COT)"
+
+dataMode = input.string("Auto (COT then Synthetic)", "Mode",
+     options=["Auto (COT then Synthetic)", "COT Only", "Synthetic Only"], group=grpData)
+useLibraryMap = input.bool(false, "Use TradingView LibraryCOT Auto-map", group=grpData,
+     tooltip="Off by default. When On, unsupported symbols call LibraryCOT Auto mapping (can error if no COT exists). Prefer Manual CFTC code or a futures root.")
+manualCode = input.string("", "Manual CFTC code (optional)", group=grpData,
+     tooltip="Override mapping. Examples: 088691 Gold, 13874A E-mini S&P, 067651 WTI, 099741 Euro FX.")
+includeOptions = input.bool(true, "Include options in COT", group=grpData)
+showLargeSpecs = input.bool(false, "Also plot Large Speculators", group=grpData)
+
+lookbackWeeks = input.int(52, "Index lookback (weeks)", minval=8, maxval=260, group=grpIndex,
+     tooltip="Larry Williams-style COT Index window. 26 ≈ 6 months, 52 ≈ 1 year.")
+smoothLen = input.int(3, "Line smoothing", minval=1, maxval=21, group=grpIndex)
+
+upperZone = input.float(80.0, "Upper extreme", minval=50, maxval=100, group=grpZones)
+lowerZone = input.float(20.0, "Lower extreme", minval=0, maxval=50, group=grpZones)
+showZones = input.bool(true, "Shade extreme zones", group=grpZones)
+
+showTraps = input.bool(true, "Mark trap signals", group=grpTrap)
+trapRequireCross = input.bool(false, "Require smart/retail cross on trap", group=grpTrap)
+trapCooldown = input.int(5, "Bars between trap markers", minval=1, maxval=50, group=grpTrap)
+alertOnTrap = input.bool(true, "Enable trap alert conditions", group=grpTrap)
+
+colSmart = input.color(#00C853, "Smart Money", group=grpStyle)
+colRetail = input.color(#FF1744, "Retail Traders", group=grpStyle)
+colLarge = input.color(#FFD600, "Large Speculators", group=grpStyle)
+colBullTrap = input.color(#26A69A, "Bullish trap (retail short)", group=grpStyle)
+colBearTrap = input.color(#EF5350, "Bearish trap (retail long)", group=grpStyle)
+lineWidth = input.int(2, "Line width", minval=1, maxval=4, group=grpStyle)
+
+synthLen = input.int(50, "Synthetic lookback", minval=20, maxval=300, group=grpSynth)
+synthSmooth = input.int(5, "Synthetic smoothing", minval=1, maxval=30, group=grpSynth)
+
+// ── Built-in CFTC codes (Legacy report IDs commonly used on TradingView) ───
+lookupCftc(string root, string base) =>
+    string r = str.upper(root)
+    string b = str.upper(base)
+    string code = ""
+
+    // Equity index
+    if r == "ES" or r == "SP"
+        code := "13874A"
+    else if r == "NQ"
+        code := "209742"
+    else if r == "YM"
+        code := "124603"
+    else if r == "RTY" or r == "TF"
+        code := "239742"
+    else if r == "NIY" or r == "NKD"
+        code := "240741"
+    // Metals
+    else if r == "GC" or r == "XAU" or b == "XAU"
+        code := "088691"
+    else if r == "SI" or r == "XAG" or b == "XAG"
+        code := "084691"
+    else if r == "HG"
+        code := "085692"
+    else if r == "PL"
+        code := "076651"
+    else if r == "PA"
+        code := "075651"
+    // Energy
+    else if r == "CL"
+        code := "067651"
+    else if r == "NG"
+        code := "023651"
+    else if r == "RB"
+        code := "111659"
+    else if r == "HO"
+        code := "022651"
+    else if r == "BZ" or r == "BRN"
+        code := "067411"
+    // Rates
+    else if r == "ZB" or r == "US"
+        code := "020601"
+    else if r == "ZN" or r == "TY"
+        code := "043602"
+    else if r == "ZF"
+        code := "044601"
+    else if r == "ZT"
+        code := "042601"
+    // Agriculture
+    else if r == "ZC" or r == "C"
+        code := "002602"
+    else if r == "ZS" or r == "S"
+        code := "005602"
+    else if r == "ZW" or r == "W"
+        code := "001602"
+    else if r == "ZL"
+        code := "007601"
+    else if r == "ZM"
+        code := "026603"
+    else if r == "KC"
+        code := "083731"
+    else if r == "CT"
+        code := "033661"
+    else if r == "SB"
+        code := "080732"
+    else if r == "CC"
+        code := "073732"
+    else if r == "LE"
+        code := "057642"
+    else if r == "HE"
+        code := "054642"
+    // Currency futures + FX spot base
+    else if r == "6E" or r == "EC" or r == "EUR" or b == "EUR"
+        code := "099741"
+    else if r == "6J" or r == "JY" or r == "JPY" or b == "JPY"
+        code := "097741"
+    else if r == "6B" or r == "BP" or r == "GBP" or b == "GBP"
+        code := "096742"
+    else if r == "6A" or r == "AD" or r == "AUD" or b == "AUD"
+        code := "232741"
+    else if r == "6C" or r == "CD" or r == "CAD" or b == "CAD"
+        code := "090741"
+    else if r == "6S" or r == "SF" or r == "CHF" or b == "CHF"
+        code := "092741"
+    else if r == "6N" or r == "NE" or r == "NZD" or b == "NZD"
+        code := "112741"
+    else if r == "6M" or r == "MP" or r == "MXN" or b == "MXN"
+        code := "095741"
+    code
+
+cotIndex(float netPos, int len) =>
+    float lo = ta.lowest(netPos, len)
+    float hi = ta.highest(netPos, len)
+    float range_ = hi - lo
+    na(netPos) or range_ == 0.0 ? na : 100.0 * (netPos - lo) / range_
+
+smooth(float src, int len) =>
+    len <= 1 ? src : ta.wma(src, len)
+
+requestCot(string code, string metricName, string direction) =>
+    string tickerId = cot.COTTickerid("Legacy", code, includeOptions, metricName, direction, "All")
+    request.security(tickerId, "W", close, ignore_invalid_symbol=true, gaps=barmerge.gaps_off)
+
+resolveCftcCode() =>
+    string code = str.trim(manualCode)
+    if code == ""
+        code := lookupCftc(syminfo.root, syminfo.basecurrency)
+    if code == "" and useLibraryMap
+        code := cot.convertRootToCOTCode("Auto")
+    code
+
+// ── Resolve data path ───────────────────────────────────────────────────────
+bool forceSynth = dataMode == "Synthetic Only"
+bool forceCot = dataMode == "COT Only"
+
+string cftcCode = forceSynth ? "" : resolveCftcCode()
+bool tryCot = not forceSynth and cftcCode != ""
+
+float commLong = tryCot ? requestCot(cftcCode, "Commercial Positions", "Long") : na
+float commShort = tryCot ? requestCot(cftcCode, "Commercial Positions", "Short") : na
+float retailLong = tryCot ? requestCot(cftcCode, "Nonreportable Positions", "Long") : na
+float retailShort = tryCot ? requestCot(cftcCode, "Nonreportable Positions", "Short") : na
+float largeLong = tryCot and showLargeSpecs ? requestCot(cftcCode, "Noncommercial Positions", "Long") : na
+float largeShort = tryCot and showLargeSpecs ? requestCot(cftcCode, "Noncommercial Positions", "Short") : na
+
+float netCommercial = commLong - commShort
+float netRetail = retailLong - retailShort
+float netLarge = largeLong - largeShort
+
+float smartCot = smooth(cotIndex(netCommercial, lookbackWeeks), smoothLen)
+float retailCot = smooth(cotIndex(netRetail, lookbackWeeks), smoothLen)
+float largeCot = showLargeSpecs ? smooth(cotIndex(netLarge, lookbackWeeks), smoothLen) : na
+bool cotAvailable = not na(smartCot) and not na(retailCot)
+
+// ── Synthetic fallback (used only when COT is unavailable) ──────────────────
+float vol = nz(volume, 1.0)
+float volMa = ta.sma(vol, synthLen)
+float ret = ta.change(hlc3)
+float instRaw = ret * math.max(vol / math.max(volMa, 1.0), 0.0)
+float instFlow = ta.ema(instRaw, synthSmooth)
+float retailMom = 0.5 * ta.rsi(close, 14) + 0.5 * ta.stoch(close, high, low, 14)
+float retailFlow = ta.ema(retailMom, synthSmooth)
+float smartSynthNet = ta.cum(-instFlow)
+float retailSynthNet = ta.cum(retailFlow - 50.0)
+float smartSynth = smooth(cotIndex(smartSynthNet, synthLen), synthSmooth)
+float retailSynth = smooth(cotIndex(retailSynthNet, synthLen), synthSmooth)
+
+bool useCot = forceCot ? true : forceSynth ? false : cotAvailable
+float smartMoney = useCot ? smartCot : smartSynth
+float retail = useCot ? retailCot : retailSynth
+float largeSpecs = useCot ? largeCot : na
+string sourceLabel = useCot ? "COT Commercials / Retail" : "Synthetic proxy"
+
+if forceCot and not cotAvailable and barstate.islast
+    runtime.error("No COT data for this symbol. Set a Manual CFTC code, open a futures root (GC1!, ES1!, 6E1!), or switch Mode to Auto/Synthetic.")
+
+// ── Trap logic ──────────────────────────────────────────────────────────────
+// Bearish trap: retail extreme long + smart money extreme short
+// Bullish trap: retail extreme short + smart money extreme long
+bool retailExtremeHigh = retail >= upperZone
+bool retailExtremeLow = retail <= lowerZone
+bool smartExtremeHigh = smartMoney >= upperZone
+bool smartExtremeLow = smartMoney <= lowerZone
+bool crossedOpp = (smartMoney > retail and smartMoney[1] <= retail[1]) or (smartMoney < retail and smartMoney[1] >= retail[1])
+bool crossOk = not trapRequireCross or crossedOpp
+
+bool bearTrapRaw = not na(retail) and not na(smartMoney) and retailExtremeHigh and smartExtremeLow and crossOk
+bool bullTrapRaw = not na(retail) and not na(smartMoney) and retailExtremeLow and smartExtremeHigh and crossOk
+
+var int lastTrapBar = na
+bool cooled = na(lastTrapBar) or (bar_index - lastTrapBar) >= trapCooldown
+bool bearTrap = showTraps and bearTrapRaw and cooled
+bool bullTrap = showTraps and bullTrapRaw and cooled and not bearTrap
+
+if bearTrap or bullTrap
+    lastTrapBar := bar_index
+
+float divergence = smartMoney - retail
+
+// ── Plots ───────────────────────────────────────────────────────────────────
+hline(50, "Mid", color=color.new(color.gray, 60), linestyle=hline.style_dotted)
+hUpper = hline(upperZone, "Upper extreme", color=color.new(colSmart, 70), linestyle=hline.style_dashed)
+hLower = hline(lowerZone, "Lower extreme", color=color.new(colRetail, 70), linestyle=hline.style_dashed)
+hTop = hline(100, "Max", color=color.new(color.gray, 85))
+hBot = hline(0, "Min", color=color.new(color.gray, 85))
+
+fill(showZones ? hUpper : hTop, hTop, color=showZones ? color.new(colSmart, 90) : color.new(color.white, 100), title="Smart-money extreme zone")
+fill(showZones ? hLower : hBot, hBot, color=showZones ? color.new(colRetail, 90) : color.new(color.white, 100), title="Retail extreme zone")
+
+plot(smartMoney, "Smart Money (Commercials)", color=colSmart, linewidth=lineWidth)
+plot(retail, "Retail Traders", color=colRetail, linewidth=lineWidth)
+plot(showLargeSpecs ? largeSpecs : na, "Large Speculators", color=colLarge, linewidth=1)
+
+plotshape(bearTrap, title="Bearish Retail Trap", style=shape.triangledown, location=location.top, color=colBearTrap, size=size.small, text="TRAP\nRetail Long")
+plotshape(bullTrap, title="Bullish Retail Trap", style=shape.triangleup, location=location.bottom, color=colBullTrap, size=size.small, text="TRAP\nRetail Short")
+bgcolor(bearTrap ? color.new(colBearTrap, 88) : bullTrap ? color.new(colBullTrap, 88) : na, title="Trap highlight")
+
+var label retailZoneLbl = na
+var label smartZoneLbl = na
+if barstate.islast and showZones
+    label.delete(retailZoneLbl)
+    label.delete(smartZoneLbl)
+    retailZoneLbl := label.new(bar_index, math.min(upperZone + 4, 100), "RETAIL extreme", style=label.style_none, textcolor=colRetail, size=size.small)
+    smartZoneLbl := label.new(bar_index, math.max(lowerZone - 4, 0), "SMART MONEY extreme", style=label.style_none, textcolor=colSmart, size=size.small)
+
+// ── Dashboard ───────────────────────────────────────────────────────────────
+var table dash = table.new(position.top_right, 2, 7, bgcolor=color.new(#101418, 15), border_width=1, border_color=color.new(color.gray, 60))
+
+if barstate.islast
+    string bias =
+         bearTrapRaw ? "Retail trapped LONG" :
+         bullTrapRaw ? "Retail trapped SHORT" :
+         not na(divergence) and divergence > 15 ? "Smart money leads up" :
+         not na(divergence) and divergence < -15 ? "Smart money leads down" : "Neutral / mixed"
+    color biasCol =
+         bearTrapRaw ? colBearTrap :
+         bullTrapRaw ? colBullTrap :
+         not na(divergence) and divergence > 15 ? colSmart :
+         not na(divergence) and divergence < -15 ? colRetail : color.gray
+
+    table.cell(dash, 0, 0, "SM vs Retail", text_color=color.white, text_size=size.normal)
+    table.cell(dash, 1, 0, useCot ? "COT" : "SYN", text_color=useCot ? colSmart : color.orange, text_size=size.normal)
+    table.cell(dash, 0, 1, "Smart Money", text_color=color.gray, text_size=size.small)
+    table.cell(dash, 1, 1, na(smartMoney) ? "n/a" : str.tostring(smartMoney, "#.0"), text_color=colSmart, text_size=size.small)
+    table.cell(dash, 0, 2, "Retail", text_color=color.gray, text_size=size.small)
+    table.cell(dash, 1, 2, na(retail) ? "n/a" : str.tostring(retail, "#.0"), text_color=colRetail, text_size=size.small)
+    table.cell(dash, 0, 3, "Divergence", text_color=color.gray, text_size=size.small)
+    table.cell(dash, 1, 3, na(divergence) ? "n/a" : str.tostring(divergence, "+#.0"), text_color=biasCol, text_size=size.small)
+    table.cell(dash, 0, 4, "Bias", text_color=color.gray, text_size=size.small)
+    table.cell(dash, 1, 4, bias, text_color=biasCol, text_size=size.small)
+    table.cell(dash, 0, 5, "CFTC", text_color=color.gray, text_size=size.small)
+    table.cell(dash, 1, 5, cftcCode == "" ? "n/a" : cftcCode, text_color=color.silver, text_size=size.small)
+    table.cell(dash, 0, 6, "Source", text_color=color.gray, text_size=size.small)
+    table.cell(dash, 1, 6, sourceLabel, text_color=color.silver, text_size=size.small)
+
+// ── Alerts ──────────────────────────────────────────────────────────────────
+alertcondition(bearTrap and alertOnTrap, "Bearish Retail Trap", "Retail extreme long + Smart Money extreme short — possible retail long trap")
+alertcondition(bullTrap and alertOnTrap, "Bullish Retail Trap", "Retail extreme short + Smart Money extreme long — possible retail short trap")
+alertcondition(ta.crossover(smartMoney, retail), "Smart Money crossed above Retail", "Smart Money index crossed above Retail")
+alertcondition(ta.crossunder(smartMoney, retail), "Smart Money crossed below Retail", "Smart Money index crossed below Retail")
