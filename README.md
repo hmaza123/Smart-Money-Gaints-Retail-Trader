@@ -51,4 +51,5 @@ Full explanation: [docs/HOW_THE_TRAP_WORKS.md](docs/HOW_THE_TRAP_WORKS.md)
 ```
 indicators/SmartMoneyRetailTrap.pine   # TradingView indicator
 docs/HOW_THE_TRAP_WORKS.md             # Trap logic explained
+docs/CFTC_CODES.md                     # Common market → CFTC code map
 ```
