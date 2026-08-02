@@ -35,13 +35,13 @@ This matches the classic screenshot pattern: retail rockets up while commercials
 
 ## How to use it in the real market
 
-1. Prefer **futures** charts with CFTC coverage (`GC1!`, `ES1!`, `CL1!`, `6E1!`, etc.), or FX pairs that map to a currency future (`EURUSD` → Euro FX).
+1. Works on **BTCUSDT** (maps to CME Bitcoin COT `133741`) and major futures/FX. If COT is missing, **Trap Model** still draws the green/red opposing lines.
 2. Treat traps as **context**, not standalone entries. Confirm with:
    - Market structure (break of structure / key level)
    - Momentum failure or divergence on price
    - Higher-timeframe trend
-3. Weekly COT is published **Fridays** (positions as of Tuesday). The indicator updates weekly; do not expect intraday COT changes.
-4. If the symbol has no COT mapping, the script falls back to a **synthetic proxy** (labeled `SYN` on the dashboard). Prefer COT mode for real positioning.
+3. Weekly COT is published **Fridays** (positions as of Tuesday). Do not expect intraday COT changes.
+4. Dashboard shows `COT` when official positioning is used, or `MODEL` for the built-in trap model.
 
 ## Recommended defaults
 

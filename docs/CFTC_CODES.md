@@ -4,6 +4,8 @@ Use these in the indicator’s **Manual CFTC code** field when auto-mapping miss
 
 | Market | Root / pair | CFTC code |
 |--------|-------------|-----------|
+| Bitcoin (CME) | `BTCUSDT`, `BTC1!` | `133741` |
+| Ethereum (CME Micro) | `ETHUSDT`, `ETH1!` | `146022` |
 | E-mini S&P 500 | `ES1!` | `13874A` |
 | E-mini Nasdaq | `NQ1!` | `209742` |
 | Gold | `GC1!`, XAU | `088691` |
